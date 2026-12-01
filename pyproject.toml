@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "revit-local-mcp"
+version = "0.1.0"
+description = "Experimental MCP bridge for Autodesk Revit"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.30,<2", "pywin32>=306; sys_platform == 'win32'"]
+
+[project.scripts]
+revit-mcp = "revit_mcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
