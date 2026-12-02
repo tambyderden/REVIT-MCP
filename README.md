@@ -1,4 +1,3 @@
-[README.md](https://github.com/user-attachments/files/35764751/README.md)
 # Revit MCP Bridge
 
 An experimental, local MCP bridge for Autodesk Revit 2027 on Windows. The Python MCP server communicates with a C# Revit add-in over a current-user named pipe. Revit API work is dispatched to Revit's main thread through `ExternalEvent`.
