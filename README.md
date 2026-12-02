@@ -1,21 +1,22 @@
-# Revit MCP
+# Revit MCP Bridge
 
-Experimental MCP server for Autodesk Revit. A Revit add-in handles API calls on Revit's main thread using `ExternalEvent`; a Python stdio server connects to the add-in through a local named pipe. It can read active-document metadata and create and inspect straight walls. It also lists available types and creates levels and rectangular floors. Wall creation modifies the active project; the server does not save it.
+An experimental, local MCP bridge for Autodesk Revit 2027 on Windows. The Python MCP server communicates with a C# Revit add-in over a current-user named pipe. Revit API work is dispatched to Revit's main thread through `ExternalEvent`.
+
+This project exposes a typed set of 71 MCP tools plus a catalog of 1,867 Revit UI command IDs. It is not a wrapper for the entire Revit API, and it is not affiliated with Autodesk.
 
 ## Requirements
 
-- Windows and Autodesk Revit 2027 with an open model or family.
-- .NET 10 SDK for building the add-in and Python 3.10+ for the MCP server.
-- Revit API assemblies from the local Revit installation. These files are not included.
-- An MCP client supporting local stdio servers.
+- Windows and Autodesk Revit 2027.
+- .NET 10 SDK for building the add-in.
+- Python 3.10 or later for the MCP server.
+- Revit API assemblies from the local Revit installation; they are not included in this repository.
+- An MCP client that supports local stdio servers.
 
-Only Revit 2027 is targeted. Other versions have not been tested. Revit 2025 and 2026 use different .NET/API baselines; they require a separately built and tested adapter. The server is experimental and independent of Autodesk.
+Only Revit 2027 has been targeted and tested. Other Revit versions use different API/runtime baselines and need their own adapter and live validation.
 
-The add-in has been compiled and loaded in Revit 2027.4 on Windows. MCP stdio returned the Revit version, read project metadata, created a 5000 × 3000 mm wall in a new unsaved project, and read its coordinates and height back. The build produced three dependency-version warnings. On the development machine, .NET SDK 10 was installed under the user's `.dotnet-revit-sdk` directory without changing `PATH`; use its `dotnet.exe` explicitly or install a supported SDK on `PATH`.
+## Build and install
 
-## Build and install the add-in
-
-From PowerShell in the project directory:
+Build from the project directory in PowerShell:
 
 ```powershell
 dotnet build .\addin\RevitBridge.csproj -c Release
@@ -23,7 +24,7 @@ $addinDir = Join-Path $env:APPDATA 'Autodesk\Revit\Addins\2027'
 New-Item -ItemType Directory -Force -Path $addinDir
 ```
 
-Create a file named `RevitMcpBridge.addin` in that folder using the template below. Replace `C:\path\to\revit-mcp` with the absolute project path; keep the path to the DLL as shown. Use XML escaping for special characters such as `&`.
+Create `%APPDATA%\Autodesk\Revit\Addins\2027\RevitMcpBridge.addin`. Set `Assembly` to the absolute path of the DLL produced by the build:
 
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
@@ -39,19 +40,18 @@ Create a file named `RevitMcpBridge.addin` in that folder using the template bel
 </RevitAddIns>
 ```
 
-Restart Revit to load the add-in, allowing it when Revit requests trust. Save your work before restarting. The add-in is not signed; review its source before enabling it.
+Replace the example path with the actual path and XML-escape special characters such as `&`. Restart Revit to load the add-in. Review the source before trusting the unsigned add-in.
 
-## Install the MCP server
+Install the Python server in a virtual environment:
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
-(Resolve-Path .\.venv\Scripts\python.exe).Path
 ```
 
-### Codex
+### MCP client configuration
 
-Add this to `%USERPROFILE%\.codex\config.toml`, replacing the path with the one printed above:
+For Codex, add the following to `%USERPROFILE%\.codex\config.toml` and replace the executable path:
 
 ```toml
 [mcp_servers.revit]
@@ -59,32 +59,145 @@ command = 'C:\path\to\revit-mcp\.venv\Scripts\python.exe'
 args = ['-m', 'revit_mcp.server']
 ```
 
-### Claude Code
-
-Add this to `.mcp.json` in the working project. Replace the path; JSON requires doubled backslashes:
+For Claude Code, add this to `.mcp.json` and replace the path (JSON paths use doubled backslashes):
 
 ```json
-{"mcpServers":{"revit":{"command":"C:\\path\\to\\revit-mcp\\.venv\\Scripts\\python.exe","args":["-m","revit_mcp.server"]}}}
+{
+  "mcpServers": {
+    "revit": {
+      "command": "C:\\path\\to\\revit-mcp\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "revit_mcp.server"]
+    }
+  }
+}
 ```
 
-Restart the MCP client and call `revit_status`. `document: null` means no active document. Paths can contain sensitive data and are sent to the client. The named pipe is restricted to the current Windows user, but other processes under the same user can access it. Only one add-in instance is supported.
+Restart the MCP client and call `revit_status`. A `document: null` response means Revit is connected but has no active document.
 
-## Wall tools
+## MCP tool inventory
 
-1. Call `revit_status` and obtain `document.runtime_id` from the active project. This ID is valid only for the current Revit session. Confirm the document before writing.
-2. Call `revit_create_wall` with `document_runtime_id`, `x1_mm`, `y1_mm`, `x2_mm`, `y2_mm` and optional `height_mm` (default 3000). Coordinates and height are millimetres. Length must be at least 100 mm, height 100–30000 mm and coordinates within ±1000000 mm. The wall uses the lowest level and the first basic wall type. It is created inside a Revit transaction in the active editable project and is not saved automatically.
-3. Use `revit_get_wall` with the same document ID and returned `element_id` to read back the straight wall endpoints and height.
+### Connection, UI commands, and diagnostics
 
-If the active document changes, the operation fails before writing. If a request times out after execution starts or the connection fails after sending, its outcome may be unknown. Inspect the project before retrying to avoid duplicate walls. A timeout before execution cancels the queued request. The local pipe is restricted to the current Windows user, but other processes under that account may send commands and modify the active project.
+| Tool | Purpose |
+| --- | --- |
+| `revit_status` | Read Revit version and active-document metadata. |
+| `revit_list_ui_commands` | Page through the bundled UI-command catalog and query whether each command is found and postable now. |
+| `revit_post_ui_command` | Queue a catalogued UI command in Revit. |
+| `revit_get_warnings` | Read recorded model warnings and involved element IDs; this is not a complete clash check. |
 
-## Levels and floors
+### Project, view, and type inventory
 
-Call `revit_list_types` with the active `document_runtime_id` to find levels and floor types. `revit_create_level` takes an elevation in millimetres. `revit_create_floor` takes a level ID, floor type ID and two opposite rectangle corners in millimetres. These operations modify the active document without saving it. Level and floor creation succeeded through the bridge in Revit 2027.4; they have not yet been independently verified through MCP stdio.
+| Tool | Purpose |
+| --- | --- |
+| `revit_list_views` | List non-template views, types, and scales. |
+| `revit_list_view_types` | List view-family types usable for creating plans. |
+| `revit_list_sheets` | List sheets and placed view IDs. |
+| `revit_list_families` | List loaded family types, optionally filtered by category. |
+| `revit_list_categories` | List project categories and category IDs. |
+| `revit_list_spatial_elements` | List rooms or MEP spaces with area, level, and location. |
+| `revit_list_links` | List model-link instances and load state without exposing linked file paths. |
+| `revit_list_schedules` | List schedules and field names. |
+| `revit_list_worksets` | List user worksets in workshared documents. |
+| `revit_list_types` | List levels, floor/roof types, and loaded door/window family types. |
+| `revit_list_mep_types` | List pipe/duct types and piping/duct system types. |
+| `revit_list_elements` | List instances, optionally filtered by category ID. |
+| `revit_get_wall` | Read the endpoints and height of a straight wall. |
+| `revit_get_element` | Read element identity and up to 100 parameters. |
 
-## Verification and limitations
+### Category inventory
 
-Run `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. Unit tests do not prove that the add-in loads in Revit. Revit can delay external events while dialogs or commands are active; close them and retry after a timeout. The tools cover only the operations listed above; most Revit functionality, file operations and multiple Revit instances are not implemented. macOS, other Revit versions and clients have not been tested.
+These are read-only, paginated instance inventories:
 
-Autodesk provides a separate [Revit Public MCP Server](https://help.autodesk.com/view/ADSKMCP/ENU/?guid=ADSKMCP_RevitMcp_revit_mcp_server_html). This project is not affiliated with Autodesk. Sources: [External Events](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-API/files/Revit_API_Developers_Guide/Advanced_Topics/Revit_API_Revit_API_Developers_Guide_Advanced_Topics_External_Events_html.html), [add-in registration](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-API/files/Revit_API_Developers_Guide/Introduction/Add_In_Integration/Revit_API_Revit_API_Developers_Guide_Introduction_Add_In_Integration_Add_in_Registration_html.html).
+- Architecture: `revit_list_walls`, `revit_list_doors`, `revit_list_windows`, `revit_list_floors`, `revit_list_roofs`, `revit_list_ceilings`, `revit_list_columns`, `revit_list_furniture`, `revit_list_generic_models`, `revit_list_levels`, `revit_list_grids`, `revit_list_parking`.
+- Structure: `revit_list_structural_columns`, `revit_list_structural_framing`, `revit_list_structural_foundations`.
+- Mechanical and plumbing: `revit_list_ducts`, `revit_list_duct_fittings`, `revit_list_duct_terminals`, `revit_list_pipes`, `revit_list_pipe_fittings`, `revit_list_sprinklers`, `revit_list_mechanical_equipment`, `revit_list_plumbing_equipment`, `revit_list_plumbing_fixtures`.
+- Electrical and communications: `revit_list_electrical_fixtures`, `revit_list_lighting_fixtures`, `revit_list_lighting_devices`, `revit_list_fire_alarm_devices`, `revit_list_data_devices`, `revit_list_security_devices`, `revit_list_communication_devices`.
+- Containment: `revit_list_cable_trays`, `revit_list_cable_tray_fittings`, `revit_list_conduits`, `revit_list_conduit_fittings`.
 
-Bridge code is provided under the MIT License; Revit is subject to Autodesk's terms.
+### Project and model authoring
+
+These tools can change the active document unless stated otherwise. Changes are not automatically saved.
+
+| Tool | Purpose |
+| --- | --- |
+| `revit_create_plan_view` | Create a floor or ceiling plan from a listed view type and level. |
+| `revit_create_sheet` | Create a sheet with a title block, or without one. |
+| `revit_place_view_on_sheet` | Place an existing view on a sheet at millimetre coordinates. |
+| `revit_create_schedule` | Create a category schedule; field configuration is not exposed. |
+| `revit_create_wall` | Create a straight wall with explicit level and optional type. |
+| `revit_create_door_or_window` | Place a loaded door/window family on a straight wall (experimental). |
+| `revit_create_level` | Create a level at a millimetre elevation. |
+| `revit_create_floor` | Create a rectangular floor using a listed type and level. |
+| `revit_create_pipe` | Create one straight pipe segment from explicit type, system, level, and endpoints. |
+| `revit_create_duct` | Create one straight duct segment from explicit type, system, level, and endpoints. |
+| `revit_open_project` | Open and activate an existing project or template by absolute path. |
+| `revit_save_as` | Save to a new absolute `.rvt` path; existing files are not overwritten. |
+
+### Element editing
+
+| Tool | Purpose |
+| --- | --- |
+| `revit_move_element` | Move an element by an X/Y/Z displacement in millimetres. |
+| `revit_copy_element` | Copy an element by an X/Y/Z displacement in millimetres. |
+| `revit_rotate_element` | Rotate an element around a vertical axis; coordinates are millimetres and angle is degrees. |
+| `revit_set_text_parameter` | Set a writable text parameter by parameter ID. |
+| `revit_preview_delete` | Preview deletion in a rolled-back transaction and return affected IDs. |
+| `revit_delete_element` | Delete only when affected IDs still match a recent preview. |
+
+## Revit 2027 UI command catalog
+
+`src/revit_mcp/data/revit_2027_ui_commands.json` contains 1,867 command entries derived from the supplied Revit 2027 `KeyboardShortcuts.xml`. It includes command IDs, labels, and ribbon paths; per-user keyboard shortcut assignments are intentionally excluded.
+
+Use `revit_list_ui_commands(offset, limit)` to page through the catalog (`limit` is 1–50). Each entry includes:
+
+- `found`: whether the running Revit build recognizes the command ID.
+- `can_post`: whether Revit says the command can be queued in the current UI context.
+
+Continue with the next `offset` until `has_more` is false. To queue a command, pass its `command_id` and the current `document.runtime_id` from `revit_status` to `revit_post_ui_command`. The bridge validates the ID against the bundled catalog, checks the active document and `UIApplication.CanPostCommand`, then calls `PostCommand`.
+
+**A successful response means only that the command was queued.** It does not confirm that Revit completed it. A command may open a dialog, start an interactive mode, or modify the model. Do not automatically execute every postable command.
+
+In the live Revit 2027.4 build `27.4.0.31`, the catalog preflight found 1,856 of 1,867 IDs and marked 604 postable in the tested document/context. The following 11 IDs were not recognized in that run:
+
+```text
+ID_PATH_LENGTH
+ID_PATH_OFFSET
+ID_PARALLEL_CONDUITS_HORIZONTAL_NUMBER
+ID_PARALLEL_CONDUITS_VERTICAL_NUMBER
+ID_PARALLEL_CONDUITS_HORIZONTAL_OFFSET
+ID_PARALLEL_CONDUITS_VERTICAL_OFFSET
+ID_PARALLEL_PIPES_HORIZONTAL_NUMBER
+ID_PARALLEL_PIPES_VERTICAL_NUMBER
+ID_PARALLEL_PIPES_HORIZONTAL_OFFSET
+ID_PARALLEL_PIPES_VERTICAL_OFFSET
+Dialog_Family_FamInstDbarRvtLink:Control_Family_EditInplaceFamRvtLink
+```
+
+These results can vary by Revit build and current UI context; `can_post` is not a guarantee of successful completion.
+
+## Safety and limitations
+
+- Call `revit_status` first and use the active document's `runtime_id`. Confirm the document before any write.
+- Modeling, transform, parameter, and delete operations modify the active document and are not automatically saved. Test them in a disposable project.
+- A timeout or lost connection after sending a write can leave the outcome unknown. Inspect the model before retrying to avoid duplicate changes.
+- `revit_preview_delete` rolls back its preview. Review its full affected-ID list before calling `revit_delete_element`.
+- The named pipe is local to the current Windows user, but other processes running as that user may access it. Only one add-in instance is supported.
+- This is a practical typed toolset, not all Revit functionality or unrestricted Revit API execution. Roof creation, full MEP routing, schedule field configuration, and many other workflows are not exposed.
+
+## Verification
+
+Run the Python tests:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The add-in and MCP server were live-tested with Revit 2027.4 on Windows. In that run, all 52 read-only MCP calls succeeded on an Autodesk sample project, the Properties palette UI command executed, and the sample document remained unmodified. These checks do not prove every model-changing operation works for every project.
+
+## License and references
+
+Bridge code is provided under the MIT License. Autodesk Revit remains subject to Autodesk's terms. This project is independent of Autodesk.
+
+- [Autodesk Revit Public MCP Server](https://help.autodesk.com/view/ADSKMCP/ENU/?guid=ADSKMCP_RevitMcp_revit_mcp_server_html)
+- [Revit API External Events](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-API/files/Revit_API_Developers_Guide/Advanced_Topics/Revit_API_Revit_API_Developers_Guide_Advanced_Topics_External_Events_html.html)
+- [Revit add-in registration](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-API/files/Revit_API_Developers_Guide/Introduction/Add_In_Integration/Revit_API_Revit_API_Developers_Guide_Introduction_Add_In_Integration_Add_in_Registration_html.html)
